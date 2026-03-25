@@ -19,6 +19,12 @@ typedef struct rc_offline_cache_header_t {
   uint32_t crc32;
 } rc_offline_cache_header_t;  /* 24 bytes */
 
+/* ---- Game definition cache ---- */
+void rc_client_offline_cache_game_data(rc_client_t* client, const char* username,
+    const char* game_hash, const uint8_t* response_body, uint32_t response_size);
+int rc_client_offline_load_game_data(rc_client_t* client, const char* username,
+    const char* game_hash, uint8_t* buffer, uint32_t buffer_size);
+
 /* ---- Credential cache ---- */
 void rc_client_offline_cache_credentials(rc_client_t* client, const char* username,
     const char* token, const char* display_name, uint32_t score,

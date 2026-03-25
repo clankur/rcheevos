@@ -2322,6 +2322,12 @@ static void rc_client_fetch_game_sets_callback(const rc_api_server_response_t* s
   result = rc_api_process_fetch_game_sets_server_response(&fetch_game_sets_response, server_response);
   error_message = rc_client_server_error_message(&result, server_response->http_status_code, &fetch_game_sets_response.response);
 
+  /* cache raw game data on success for offline use (endpoint: r=achievementsets) */
+  if (!error_message && server_response->body && server_response->body_length > 0) {
+    rc_client_offline_cache_game_data(load_state->client, load_state->client->user.username,
+        load_state->hash->hash, (const uint8_t*)server_response->body, (uint32_t)server_response->body_length);
+  }
+
   outstanding_requests = rc_client_end_load_state(load_state);
 
   if (error_message && result != RC_NOT_FOUND) {
@@ -2733,6 +2739,39 @@ static void rc_client_begin_fetch_game_sets(rc_client_load_state_t* load_state)
   }
 
   rc_client_begin_load_state(load_state, RC_CLIENT_LOAD_GAME_STATE_IDENTIFYING_GAME, 1);
+
+  /* if offline, try to load cached game data instead of calling the server */
+  if (client->state.offline) {
+    uint8_t* cache_buffer = (uint8_t*)malloc(512 * 1024); /* 512KB max for cached game data */
+    int payload_size = 0;
+
+    if (cache_buffer)
+      payload_size = rc_client_offline_load_game_data(client, client->user.username,
+          load_state->hash->hash, cache_buffer, 512 * 1024);
+
+    if (payload_size > 0) {
+      rc_api_server_response_t cached_response;
+      RC_CLIENT_LOG_INFO(client, "Loading game data from offline cache");
+
+      memset(&cached_response, 0, sizeof(cached_response));
+      cached_response.body = (const char*)(cache_buffer + sizeof(rc_offline_cache_header_t));
+      cached_response.body_length = (size_t)payload_size;
+      cached_response.http_status_code = 200;
+
+      rc_client_begin_async(client, &load_state->async_handle);
+      rc_client_fetch_game_sets_callback(&cached_response, load_state);
+    }
+    else {
+      RC_CLIENT_LOG_WARN(client, "No cached game data available for offline play");
+      rc_client_load_error(load_state, RC_NOT_FOUND,
+          "No cached achievement data - connect online to load this game for the first time");
+    }
+
+    free(cache_buffer);
+    rc_api_destroy_request(&request);
+    return;
+  }
+
   RC_CLIENT_LOG_VERBOSE_FORMATTED(client, "Fetching data for hash %s", fetch_game_sets_request.game_hash);
 
   rc_client_begin_async(client, &load_state->async_handle);

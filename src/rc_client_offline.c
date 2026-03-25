@@ -152,3 +152,69 @@ int rc_client_offline_load_credentials(rc_client_t* client, const char* username
   RC_CLIENT_LOG_INFO(client, "Loaded credentials from cache, entering offline mode");
   return 1;
 }
+
+/* ---- Game Definition Cache ---- */
+
+void rc_client_offline_cache_game_data(rc_client_t* client, const char* username,
+    const char* game_hash, const uint8_t* response_body, uint32_t response_size) {
+  rc_offline_cache_header_t header;
+  uint8_t* buffer;
+  uint32_t total_size;
+  char filename[128];
+
+  if (!client->callbacks.write_storage || !response_body || response_size == 0)
+    return;
+
+  total_size = (uint32_t)sizeof(header) + response_size;
+  buffer = (uint8_t*)malloc(total_size);
+  if (!buffer)
+    return;
+
+  memset(&header, 0, sizeof(header));
+  header.magic = RC_OFFLINE_CACHE_MAGIC;
+  header.version = RC_OFFLINE_CACHE_VERSION;
+  header.timestamp = (uint64_t)time(NULL);
+  header.data_size = response_size;
+  header.crc32 = rc_offline_crc32(response_body, response_size);
+
+  memcpy(buffer, &header, sizeof(header));
+  memcpy(buffer + sizeof(header), response_body, response_size);
+
+  rc_offline_build_filename(filename, sizeof(filename), username, game_hash, "patch.bin");
+  client->callbacks.write_storage(filename, buffer, total_size, client);
+
+  free(buffer);
+}
+
+int rc_client_offline_load_game_data(rc_client_t* client, const char* username,
+    const char* game_hash, uint8_t* buffer, uint32_t buffer_size) {
+  rc_offline_cache_header_t header;
+  char filename[128];
+  int bytes_read;
+  uint32_t expected_crc;
+
+  if (!client->callbacks.read_storage)
+    return 0;
+
+  rc_offline_build_filename(filename, sizeof(filename), username, game_hash, "patch.bin");
+  bytes_read = client->callbacks.read_storage(filename, buffer, buffer_size, client);
+
+  if (bytes_read <= (int)sizeof(header))
+    return 0;
+
+  memcpy(&header, buffer, sizeof(header));
+
+  if (header.magic != RC_OFFLINE_CACHE_MAGIC || header.version != RC_OFFLINE_CACHE_VERSION)
+    return 0;
+
+  if ((uint32_t)bytes_read < sizeof(header) + header.data_size)
+    return 0;
+
+  expected_crc = rc_offline_crc32(buffer + sizeof(header), header.data_size);
+  if (header.crc32 != expected_crc) {
+    RC_CLIENT_LOG_WARN(client, "Game data cache CRC mismatch, ignoring");
+    return 0;
+  }
+
+  return (int)header.data_size;
+}

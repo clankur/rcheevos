@@ -188,6 +188,45 @@ static void test_credential_cache_no_callbacks(void) {
   rc_client_destroy(client);
 }
 
+/* ---- Game data cache tests ---- */
+
+static void test_game_data_cache_roundtrip(void) {
+  rc_client_t* client = create_test_client();
+  uint8_t read_buffer[4096];
+  int payload_size;
+  const char* test_json = "{\"Success\":true,\"GameId\":1234}";
+  mock_storage_reset();
+
+  client->user.username = "TestUser";
+
+  rc_client_offline_cache_game_data(client, "TestUser", "abc123hash",
+      (const uint8_t*)test_json, (uint32_t)strlen(test_json));
+
+  ASSERT_TRUE(mock_storage_find("TestUser_abc123hash_patch.bin") != NULL);
+
+  payload_size = rc_client_offline_load_game_data(client, "TestUser", "abc123hash",
+      read_buffer, sizeof(read_buffer));
+
+  ASSERT_NUM_EQUALS(payload_size, (int)strlen(test_json));
+  ASSERT_NUM_EQUALS(memcmp(read_buffer + sizeof(rc_offline_cache_header_t), test_json, strlen(test_json)), 0);
+
+  rc_client_destroy(client);
+}
+
+static void test_game_data_cache_missing(void) {
+  rc_client_t* client = create_test_client();
+  uint8_t read_buffer[4096];
+  int payload_size;
+  mock_storage_reset();
+
+  payload_size = rc_client_offline_load_game_data(client, "TestUser", "nonexistent",
+      read_buffer, sizeof(read_buffer));
+
+  ASSERT_NUM_EQUALS(payload_size, 0);
+
+  rc_client_destroy(client);
+}
+
 /* ---- Offline state tests ---- */
 
 static void test_get_offline_default(void) {
@@ -228,6 +267,10 @@ void test_rc_client_offline(void) {
   TEST(test_credential_cache_missing_file);
   TEST(test_credential_cache_corrupted);
   TEST(test_credential_cache_no_callbacks);
+
+  /* game data cache */
+  TEST(test_game_data_cache_roundtrip);
+  TEST(test_game_data_cache_missing);
 
   /* offline state */
   TEST(test_get_offline_default);

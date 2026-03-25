@@ -1,8 +1,8 @@
-# Branch: feature/offline-credential-cache
+# Branch: feature/offline-game-data-cache
 
 ## Testing (requires Linux)
 - [ ] `cd test && make ARCH=x64 runtests` — existing test suite must pass (baseline: 2715/2720)
-- [ ] Build and run offline tests: `gcc -I include -I src -I test test/test_rc_client_offline.c src/rc_client_offline.c src/rc_client.c src/rcheevos/*.c src/rapi/*.c src/rhash/md5.c src/rc_util.c src/rc_compat.c -o /tmp/test_offline -Wall && /tmp/test_offline`
-- [ ] Verify 10/10 tests pass (3 CRC32 + 4 credential cache + 3 offline state)
-- [ ] Verify offline fallback: login with server unreachable + cached credentials enters offline mode
-- [ ] Verify online login caches credentials for future offline use
+- [ ] Build and run offline tests (12/12 expected: 3 CRC32 + 4 credential + 2 game data + 3 offline state)
+- [ ] Verify game data is cached on successful online fetch (endpoint: r=achievementsets)
+- [ ] Verify offline game load uses cached data when server unreachable
+- [ ] Verify graceful error when no cache exists for a game never loaded online
