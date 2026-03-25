@@ -19,6 +19,14 @@ typedef struct rc_offline_cache_header_t {
   uint32_t crc32;
 } rc_offline_cache_header_t;  /* 24 bytes */
 
+/* ---- Unlock status cache ---- */
+#define RC_OFFLINE_UNLOCK_ENTRY_SIZE 16
+struct rc_api_start_session_response_t;
+void rc_client_offline_cache_unlocks(rc_client_t* client, const char* username,
+    const char* game_hash, const struct rc_api_start_session_response_t* response);
+int rc_client_offline_load_unlocks(rc_client_t* client, const char* username,
+    const char* game_hash, uint8_t* buffer, uint32_t buffer_size);
+
 /* ---- Game definition cache ---- */
 void rc_client_offline_cache_game_data(rc_client_t* client, const char* username,
     const char* game_hash, const uint8_t* response_body, uint32_t response_size);

@@ -1,4 +1,5 @@
 #include "rc_client_offline.h"
+#include "rc_api_user.h"
 
 #include <string.h>
 #include <time.h>
@@ -213,6 +214,97 @@ int rc_client_offline_load_game_data(rc_client_t* client, const char* username,
   expected_crc = rc_offline_crc32(buffer + sizeof(header), header.data_size);
   if (header.crc32 != expected_crc) {
     RC_CLIENT_LOG_WARN(client, "Game data cache CRC mismatch, ignoring");
+    return 0;
+  }
+
+  return (int)header.data_size;
+}
+
+/* ---- Unlock Status Cache ---- */
+
+#define RC_OFFLINE_UNLOCK_ENTRY_SIZE 16  /* on-disk: id(4) + when(8) + hardcore(1) + reserved(3) */
+
+void rc_client_offline_cache_unlocks(rc_client_t* client, const char* username,
+    const char* game_hash, const rc_api_start_session_response_t* response) {
+  rc_offline_cache_header_t header;
+  uint8_t* buffer;
+  uint8_t* ptr;
+  uint32_t total_entries, data_size, total_size, i;
+  char filename[128];
+
+  if (!client->callbacks.write_storage)
+    return;
+
+  total_entries = response->num_hardcore_unlocks + response->num_unlocks;
+  data_size = total_entries * RC_OFFLINE_UNLOCK_ENTRY_SIZE;
+  total_size = (uint32_t)sizeof(header) + data_size;
+
+  buffer = (uint8_t*)malloc(total_size);
+  if (!buffer)
+    return;
+
+  ptr = buffer + sizeof(header);
+
+  for (i = 0; i < response->num_hardcore_unlocks; i++) {
+    uint32_t id = response->hardcore_unlocks[i].achievement_id;
+    uint64_t when = (uint64_t)response->hardcore_unlocks[i].when;
+    memcpy(ptr, &id, 4); ptr += 4;
+    memcpy(ptr, &when, 8); ptr += 8;
+    *ptr = 1; ptr++;
+    memset(ptr, 0, 3); ptr += 3;
+  }
+
+  for (i = 0; i < response->num_unlocks; i++) {
+    uint32_t id = response->unlocks[i].achievement_id;
+    uint64_t when = (uint64_t)response->unlocks[i].when;
+    memcpy(ptr, &id, 4); ptr += 4;
+    memcpy(ptr, &when, 8); ptr += 8;
+    *ptr = 0; ptr++;
+    memset(ptr, 0, 3); ptr += 3;
+  }
+
+  memset(&header, 0, sizeof(header));
+  header.magic = RC_OFFLINE_CACHE_MAGIC;
+  header.version = RC_OFFLINE_CACHE_VERSION;
+  header.timestamp = (uint64_t)time(NULL);
+  header.data_size = data_size;
+  header.crc32 = rc_offline_crc32(buffer + sizeof(header), data_size);
+
+  memcpy(buffer, &header, sizeof(header));
+
+  rc_offline_build_filename(filename, sizeof(filename), username, game_hash, "unlocks.bin");
+  client->callbacks.write_storage(filename, buffer, total_size, client);
+
+  free(buffer);
+}
+
+int rc_client_offline_load_unlocks(rc_client_t* client, const char* username,
+    const char* game_hash, uint8_t* buffer, uint32_t buffer_size) {
+  rc_offline_cache_header_t header;
+  char filename[128];
+  int bytes_read;
+  uint32_t expected_crc;
+
+  if (!client->callbacks.read_storage)
+    return 0;
+
+  rc_offline_build_filename(filename, sizeof(filename), username, game_hash, "unlocks.bin");
+  bytes_read = client->callbacks.read_storage(filename, buffer, buffer_size, client);
+
+  if (bytes_read <= (int)sizeof(header))
+    return 0;
+
+  memcpy(&header, buffer, sizeof(header));
+
+  if (header.magic != RC_OFFLINE_CACHE_MAGIC || header.version != RC_OFFLINE_CACHE_VERSION)
+    return 0;
+
+  if ((uint32_t)bytes_read < sizeof(header) + header.data_size)
+    return 0;
+
+  expected_crc = rc_offline_crc32(buffer + sizeof(header), header.data_size);
+  if (header.crc32 != expected_crc) {
+    RC_CLIENT_LOG_WARN(client, "Unlock cache CRC mismatch, ignoring");
     return 0;
   }
 

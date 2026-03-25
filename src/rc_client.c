@@ -1985,6 +1985,13 @@ static void rc_client_start_session_callback(const rc_api_server_response_t* ser
 
   result = rc_api_process_start_session_server_response(&start_session_response, server_response);
   error_message = rc_client_server_error_message(&result, server_response->http_status_code, &start_session_response.response);
+
+  /* cache unlock data on success for offline use */
+  if (!error_message) {
+    rc_client_offline_cache_unlocks(load_state->client, load_state->client->user.username,
+        load_state->hash->hash, &start_session_response);
+  }
+
   outstanding_requests = rc_client_end_load_state(load_state);
 
   if (error_message) {
@@ -2032,6 +2039,95 @@ static void rc_client_begin_start_session(rc_client_load_state_t* load_state)
   start_session_params.game_id = load_state->hash->game_id;
   start_session_params.game_hash = load_state->hash->hash;
   start_session_params.hardcore = client->state.hardcore;
+
+  /* if offline, load cached unlocks and synthesize a start session response */
+  if (client->state.offline) {
+    rc_api_start_session_response_t cached_session;
+    uint8_t* cache_buffer;
+    int payload_size = 0;
+
+    memset(&cached_session, 0, sizeof(cached_session));
+    cached_session.response.succeeded = 1;
+    cached_session.server_now = time(NULL);
+
+    cache_buffer = (uint8_t*)malloc(256 * 1024);
+    if (cache_buffer)
+      payload_size = rc_client_offline_load_unlocks(client, client->user.username,
+          load_state->hash->hash, cache_buffer, 256 * 1024);
+
+    if (payload_size > 0) {
+      const uint8_t* ptr = cache_buffer + sizeof(rc_offline_cache_header_t);
+      uint32_t i;
+      uint32_t num_entries = (uint32_t)payload_size / RC_OFFLINE_UNLOCK_ENTRY_SIZE;
+      uint32_t num_hardcore = 0, num_softcore = 0;
+
+      for (i = 0; i < num_entries; i++) {
+        if (ptr[i * RC_OFFLINE_UNLOCK_ENTRY_SIZE + 12])
+          num_hardcore++;
+        else
+          num_softcore++;
+      }
+
+      if (num_hardcore > 0)
+        cached_session.hardcore_unlocks = (rc_api_unlock_entry_t*)calloc(num_hardcore, sizeof(rc_api_unlock_entry_t));
+      if (num_softcore > 0)
+        cached_session.unlocks = (rc_api_unlock_entry_t*)calloc(num_softcore, sizeof(rc_api_unlock_entry_t));
+
+      for (i = 0; i < num_entries; i++) {
+        const uint8_t* entry_ptr = ptr + i * RC_OFFLINE_UNLOCK_ENTRY_SIZE;
+        uint32_t id;
+        uint64_t when;
+        uint8_t is_hardcore;
+
+        memcpy(&id, entry_ptr, 4);
+        memcpy(&when, entry_ptr + 4, 8);
+        is_hardcore = entry_ptr[12];
+
+        if (is_hardcore && cached_session.hardcore_unlocks) {
+          cached_session.hardcore_unlocks[cached_session.num_hardcore_unlocks].achievement_id = id;
+          cached_session.hardcore_unlocks[cached_session.num_hardcore_unlocks].when = (time_t)when;
+          cached_session.num_hardcore_unlocks++;
+        }
+        else if (!is_hardcore && cached_session.unlocks) {
+          cached_session.unlocks[cached_session.num_unlocks].achievement_id = id;
+          cached_session.unlocks[cached_session.num_unlocks].when = (time_t)when;
+          cached_session.num_unlocks++;
+        }
+      }
+
+      RC_CLIENT_LOG_INFO_FORMATTED(client, "Loaded %u cached unlocks for offline session", num_entries);
+    }
+    else {
+      RC_CLIENT_LOG_INFO(client, "No cached unlock data, proceeding with empty unlock list");
+    }
+
+    rc_client_begin_load_state(load_state, RC_CLIENT_LOAD_GAME_STATE_STARTING_SESSION, 1);
+    {
+      int outstanding = rc_client_end_load_state(load_state);
+      if (outstanding == 0) {
+        if (client->state.allow_background_memory_reads)
+          rc_client_activate_game(load_state, &cached_session);
+        else
+          rc_client_queue_activate_game(load_state);
+      }
+      else {
+        /* game data fetch still in progress; transfer ownership of unlock arrays */
+        load_state->start_session_response =
+            (rc_api_start_session_response_t*)malloc(sizeof(rc_api_start_session_response_t));
+        if (load_state->start_session_response) {
+          memcpy(load_state->start_session_response, &cached_session, sizeof(cached_session));
+          /* NULL out so the free below doesn't double-free the transferred arrays */
+          cached_session.hardcore_unlocks = NULL;
+          cached_session.unlocks = NULL;
+        }
+      }
+    }
+
+    free(cached_session.hardcore_unlocks);
+    free(cached_session.unlocks);
+    free(cache_buffer);
+    return;
+  }
 
   result = rc_api_init_start_session_request_hosted(&start_session_request, &start_session_params, &client->state.host);
   if (result != RC_OK) {
