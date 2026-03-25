@@ -92,6 +92,7 @@ static void rc_client_reschedule_callback(rc_client_t* client, rc_client_schedul
 static void rc_client_award_achievement_retry(rc_client_scheduled_callback_data_t* callback_data, rc_client_t* client, rc_clock_t now);
 static int rc_client_is_award_achievement_pending(const rc_client_t* client, uint32_t achievement_id);
 static void rc_client_submit_leaderboard_entry_retry(rc_client_scheduled_callback_data_t* callback_data, rc_client_t* client, rc_clock_t now);
+static void rc_client_flush_offline_queue(rc_client_t* client);
 
 /* ===== natvis extensions ===== */
 
@@ -209,6 +210,7 @@ void rc_client_destroy(rc_client_t* client)
   }
   rc_mutex_unlock(&client->state.mutex);
 
+  rc_client_offline_queue_save_pending(client);
   rc_client_unload_game(client);
 
 #ifdef RC_CLIENT_SUPPORTS_RAINTEGRATION
@@ -744,6 +746,9 @@ static void rc_client_login_callback(const rc_api_server_response_t* server_resp
         login_response.api_token, login_response.display_name,
         login_response.score, login_response.score_softcore,
         login_response.avatar_url);
+
+    /* flush any queued offline unlocks */
+    rc_client_flush_offline_queue(client);
 
     RC_CLIENT_LOG_INFO_FORMATTED(client, "%s logged in successfully", login_response.display_name);
 
@@ -3292,6 +3297,9 @@ void rc_client_unload_game(rc_client_t* client)
   if (!client)
     return;
 
+  /* save any pending retries to disk before unloading */
+  rc_client_offline_queue_save_pending(client);
+
 #ifdef RC_CLIENT_SUPPORTS_EXTERNAL
   if (client->state.external_client && client->state.external_client->unload_game) {
     client->state.external_client->unload_game();
@@ -4795,6 +4803,22 @@ static void rc_client_award_achievement(rc_client_t* client, rc_client_achieveme
     return;
   }
 
+  /* if offline, queue the unlock to persistent storage instead of calling the server */
+  if (client->state.offline) {
+    rc_offline_queue_entry_t entry;
+    memset(&entry, 0, sizeof(entry));
+    entry.achievement_id = achievement->public_.id;
+    entry.unlock_unix_time = (uint32_t)time(NULL);
+    entry.hardcore = 0; /* force softcore for offline unlocks */
+    entry.entry_type = 0;
+    if (client->game)
+      strncpy(entry.game_hash, client->game->public_.hash, sizeof(entry.game_hash) - 1);
+
+    RC_CLIENT_LOG_INFO_FORMATTED(client, "Queueing offline unlock for achievement %u: %s (softcore)", achievement->public_.id, achievement->public_.title);
+    rc_client_offline_queue_append(client, &entry);
+    return;
+  }
+
   callback_data = (rc_client_award_achievement_callback_data_t*)calloc(1, sizeof(*callback_data));
   if (!callback_data) {
     RC_CLIENT_LOG_ERR_FORMATTED(client, "Failed to allocate callback data for unlocking achievement %u", achievement->public_.id);
@@ -4804,14 +4828,107 @@ static void rc_client_award_achievement(rc_client_t* client, rc_client_achieveme
   callback_data->client = client;
   callback_data->id = achievement->public_.id;
   callback_data->hardcore = client->state.hardcore;
-  callback_data->game_hash = client->game->public_.hash;
+  callback_data->game_hash = client->game ? client->game->public_.hash : NULL;
   callback_data->unlock_time = client->callbacks.get_time_millisecs(client);
-
-  if (client->game) /* may be NULL if this gets called while unloading the game (from another thread - events are raised outside the lock) */
-    callback_data->game_hash = client->game->public_.hash;
 
   RC_CLIENT_LOG_INFO_FORMATTED(client, "Awarding achievement %u: %s", achievement->public_.id, achievement->public_.title);
   rc_client_award_achievement_server_call(callback_data);
+}
+
+void rc_client_offline_queue_save_pending(rc_client_t* client)
+{
+  rc_client_scheduled_callback_data_t* scheduled;
+  rc_offline_queue_entry_t entries[RC_OFFLINE_QUEUE_MAX_ENTRIES];
+  rc_offline_queue_header_t header;
+  uint8_t* buffer;
+  uint32_t total_size;
+  char filename[128];
+  uint16_t count = 0;
+
+  if (!client->callbacks.write_storage)
+    return;
+
+  rc_mutex_lock(&client->state.mutex);
+  scheduled = client->state.scheduled_callbacks;
+  while (scheduled && count < RC_OFFLINE_QUEUE_MAX_ENTRIES) {
+    if (scheduled->callback == rc_client_award_achievement_retry) {
+      rc_client_award_achievement_callback_data_t* ach_data =
+          (rc_client_award_achievement_callback_data_t*)scheduled->data;
+      memset(&entries[count], 0, sizeof(rc_offline_queue_entry_t));
+      entries[count].achievement_id = ach_data->id;
+      entries[count].hardcore = ach_data->hardcore;
+      entries[count].unlock_unix_time = (uint32_t)(ach_data->unlock_time / 1000);
+      entries[count].entry_type = 0;
+      if (ach_data->game_hash)
+        strncpy(entries[count].game_hash, ach_data->game_hash, sizeof(entries[count].game_hash) - 1);
+      count++;
+    }
+    scheduled = scheduled->next;
+  }
+  rc_mutex_unlock(&client->state.mutex);
+
+  if (count == 0)
+    return;
+
+  total_size = (uint32_t)sizeof(header) + count * (uint32_t)sizeof(rc_offline_queue_entry_t);
+  buffer = (uint8_t*)malloc(total_size);
+  if (!buffer)
+    return;
+
+  memset(&header, 0, sizeof(header));
+  header.magic = RC_OFFLINE_QUEUE_MAGIC;
+  header.version = RC_OFFLINE_QUEUE_VERSION;
+  header.entry_count = count;
+  header.crc32 = rc_offline_crc32((const uint8_t*)entries,
+      count * (uint32_t)sizeof(rc_offline_queue_entry_t));
+
+  memcpy(buffer, &header, sizeof(header));
+  memcpy(buffer + sizeof(header), entries, count * sizeof(rc_offline_queue_entry_t));
+
+  snprintf(filename, sizeof(filename), "%s_queue.bin", client->user.username);
+  client->callbacks.write_storage(filename, buffer, total_size, client);
+  free(buffer);
+
+  RC_CLIENT_LOG_INFO_FORMATTED(client, "Saved %u pending unlocks to offline queue", (unsigned)count);
+}
+
+static void rc_client_flush_offline_queue(rc_client_t* client)
+{
+  rc_offline_queue_entry_t entries[RC_OFFLINE_QUEUE_MAX_ENTRIES];
+  int num_entries = rc_client_offline_queue_load(client, entries, RC_OFFLINE_QUEUE_MAX_ENTRIES);
+
+  if (num_entries > 0) {
+    int i;
+    time_t now_time = time(NULL);
+    RC_CLIENT_LOG_INFO_FORMATTED(client, "Flushing %d queued offline unlocks", num_entries);
+
+    for (i = 0; i < num_entries; i++) {
+      int32_t age_seconds = (int32_t)(now_time - (time_t)entries[i].unlock_unix_time);
+      rc_client_award_achievement_callback_data_t* ach_data;
+
+      if (age_seconds > 14 * 24 * 60 * 60) {
+        RC_CLIENT_LOG_WARN_FORMATTED(client, "Discarding queued unlock for achievement %u - older than 14 days",
+            entries[i].achievement_id);
+        continue;
+      }
+
+      if (age_seconds < 0)
+        age_seconds = 0;
+
+      ach_data = (rc_client_award_achievement_callback_data_t*)calloc(1, sizeof(*ach_data));
+      if (ach_data) {
+        ach_data->client = client;
+        ach_data->id = entries[i].achievement_id;
+        ach_data->hardcore = entries[i].hardcore;
+        ach_data->game_hash = entries[i].game_hash;
+        ach_data->retry_count = 1; /* forces seconds_since_unlock to be set */
+        ach_data->unlock_time = client->callbacks.get_time_millisecs(client) - (rc_clock_t)age_seconds * 1000;
+        rc_client_award_achievement_server_call(ach_data);
+      }
+    }
+
+    rc_client_offline_queue_clear(client);
+  }
 }
 
 static void rc_client_subset_reset_achievements(rc_client_subset_info_t* subset)

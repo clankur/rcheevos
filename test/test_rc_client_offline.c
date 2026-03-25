@@ -227,6 +227,151 @@ static void test_game_data_cache_missing(void) {
   rc_client_destroy(client);
 }
 
+/* ---- Queue tests ---- */
+
+static void test_queue_append_and_load(void) {
+  rc_client_t* client = create_test_client();
+  rc_offline_queue_entry_t entry;
+  rc_offline_queue_entry_t loaded[RC_OFFLINE_QUEUE_MAX_ENTRIES];
+  int count;
+  mock_storage_reset();
+
+  client->user.username = "TestUser";
+
+  memset(&entry, 0, sizeof(entry));
+  entry.achievement_id = 12345;
+  entry.unlock_unix_time = 1700000000;
+  entry.hardcore = 0;
+  entry.entry_type = 0;
+  strncpy(entry.game_hash, "abcdef1234567890", sizeof(entry.game_hash) - 1);
+
+  rc_client_offline_queue_append(client, &entry);
+
+  count = rc_client_offline_queue_load(client, loaded, RC_OFFLINE_QUEUE_MAX_ENTRIES);
+  ASSERT_NUM_EQUALS(count, 1);
+  ASSERT_NUM_EQUALS(loaded[0].achievement_id, 12345);
+  ASSERT_NUM_EQUALS(loaded[0].unlock_unix_time, 1700000000);
+  ASSERT_NUM_EQUALS(loaded[0].hardcore, 0);
+  ASSERT_STR_EQUALS(loaded[0].game_hash, "abcdef1234567890");
+
+  rc_client_destroy(client);
+}
+
+static void test_queue_append_multiple(void) {
+  rc_client_t* client = create_test_client();
+  rc_offline_queue_entry_t entry;
+  rc_offline_queue_entry_t loaded[RC_OFFLINE_QUEUE_MAX_ENTRIES];
+  int count;
+  mock_storage_reset();
+
+  client->user.username = "TestUser";
+
+  memset(&entry, 0, sizeof(entry));
+  entry.entry_type = 0;
+  strncpy(entry.game_hash, "hash1", sizeof(entry.game_hash) - 1);
+
+  entry.achievement_id = 100;
+  entry.unlock_unix_time = 1700000000;
+  rc_client_offline_queue_append(client, &entry);
+
+  entry.achievement_id = 200;
+  entry.unlock_unix_time = 1700000100;
+  rc_client_offline_queue_append(client, &entry);
+
+  entry.achievement_id = 300;
+  entry.unlock_unix_time = 1700000200;
+  rc_client_offline_queue_append(client, &entry);
+
+  count = rc_client_offline_queue_load(client, loaded, RC_OFFLINE_QUEUE_MAX_ENTRIES);
+  ASSERT_NUM_EQUALS(count, 3);
+  ASSERT_NUM_EQUALS(loaded[0].achievement_id, 100);
+  ASSERT_NUM_EQUALS(loaded[1].achievement_id, 200);
+  ASSERT_NUM_EQUALS(loaded[2].achievement_id, 300);
+
+  rc_client_destroy(client);
+}
+
+static void test_queue_clear(void) {
+  rc_client_t* client = create_test_client();
+  rc_offline_queue_entry_t entry;
+  rc_offline_queue_entry_t loaded[RC_OFFLINE_QUEUE_MAX_ENTRIES];
+  int count;
+  mock_storage_reset();
+
+  client->user.username = "TestUser";
+
+  memset(&entry, 0, sizeof(entry));
+  entry.achievement_id = 100;
+  entry.unlock_unix_time = 1700000000;
+  rc_client_offline_queue_append(client, &entry);
+
+  rc_client_offline_queue_clear(client);
+
+  count = rc_client_offline_queue_load(client, loaded, RC_OFFLINE_QUEUE_MAX_ENTRIES);
+  ASSERT_NUM_EQUALS(count, 0);
+
+  rc_client_destroy(client);
+}
+
+static void test_queue_corrupted(void) {
+  rc_client_t* client = create_test_client();
+  rc_offline_queue_entry_t entry;
+  rc_offline_queue_entry_t loaded[RC_OFFLINE_QUEUE_MAX_ENTRIES];
+  int count;
+  mock_storage_reset();
+
+  client->user.username = "TestUser";
+
+  memset(&entry, 0, sizeof(entry));
+  entry.achievement_id = 100;
+  entry.unlock_unix_time = 1700000000;
+  rc_client_offline_queue_append(client, &entry);
+
+  {
+    mock_storage_file_t* file = mock_storage_find("TestUser_queue.bin");
+    ASSERT_TRUE(file != NULL);
+    file->data[20] ^= 0xFF;
+  }
+
+  count = rc_client_offline_queue_load(client, loaded, RC_OFFLINE_QUEUE_MAX_ENTRIES);
+  ASSERT_NUM_EQUALS(count, 0);
+
+  rc_client_destroy(client);
+}
+
+static void test_queue_empty_load(void) {
+  rc_client_t* client = create_test_client();
+  rc_offline_queue_entry_t loaded[RC_OFFLINE_QUEUE_MAX_ENTRIES];
+  int count;
+  mock_storage_reset();
+
+  client->user.username = "TestUser";
+
+  count = rc_client_offline_queue_load(client, loaded, RC_OFFLINE_QUEUE_MAX_ENTRIES);
+  ASSERT_NUM_EQUALS(count, 0);
+
+  rc_client_destroy(client);
+}
+
+static void test_queue_no_callbacks(void) {
+  rc_client_t* client = rc_client_create(mock_read_memory, mock_server_call);
+  rc_offline_queue_entry_t entry;
+  rc_offline_queue_entry_t loaded[RC_OFFLINE_QUEUE_MAX_ENTRIES];
+  int count;
+
+  client->user.username = "TestUser";
+
+  memset(&entry, 0, sizeof(entry));
+  entry.achievement_id = 100;
+
+  rc_client_offline_queue_append(client, &entry);
+
+  count = rc_client_offline_queue_load(client, loaded, RC_OFFLINE_QUEUE_MAX_ENTRIES);
+  ASSERT_NUM_EQUALS(count, 0);
+
+  rc_client_destroy(client);
+}
+
 /* ---- Offline state tests ---- */
 
 static void test_get_offline_default(void) {
@@ -271,6 +416,14 @@ void test_rc_client_offline(void) {
   /* game data cache */
   TEST(test_game_data_cache_roundtrip);
   TEST(test_game_data_cache_missing);
+
+  /* queue */
+  TEST(test_queue_append_and_load);
+  TEST(test_queue_append_multiple);
+  TEST(test_queue_clear);
+  TEST(test_queue_corrupted);
+  TEST(test_queue_empty_load);
+  TEST(test_queue_no_callbacks);
 
   /* offline state */
   TEST(test_get_offline_default);
