@@ -19,6 +19,12 @@ typedef struct rc_offline_cache_header_t {
   uint32_t crc32;
 } rc_offline_cache_header_t;  /* 24 bytes */
 
+/* ---- Credential cache ---- */
+void rc_client_offline_cache_credentials(rc_client_t* client, const char* username,
+    const char* token, const char* display_name, uint32_t score,
+    uint32_t score_softcore, const char* avatar_url);
+int rc_client_offline_load_credentials(rc_client_t* client, const char* username);
+
 /* ---- Utilities ---- */
 void rc_offline_crc32_init_table(void); /* call once from single-threaded context */
 uint32_t rc_offline_crc32(const uint8_t* data, uint32_t size);

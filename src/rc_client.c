@@ -683,17 +683,41 @@ static void rc_client_login_callback(const rc_api_server_response_t* server_resp
   result = rc_api_process_login_server_response(&login_response, server_response);
   error_message = rc_client_server_error_message(&result, server_response->http_status_code, &login_response.response);
   if (error_message) {
-    rc_mutex_lock(&client->state.mutex);
-    client->state.user = RC_CLIENT_USER_STATE_NONE;
-    load_state = client->state.load;
-    rc_mutex_unlock(&client->state.mutex);
+    /* try offline fallback if server is unreachable and we have cached credentials */
+    if (rc_client_should_retry(server_response) && client->user.username &&
+        rc_client_offline_load_credentials(client, client->user.username)) {
+      RC_CLIENT_LOG_INFO(client, "Server unreachable, entering offline mode with cached credentials");
 
-    RC_CLIENT_LOG_ERR_FORMATTED(client, "Login failed: %s", error_message);
-    if (login_callback_data->callback)
-      login_callback_data->callback(result, error_message, client, login_callback_data->callback_userdata);
+      rc_mutex_lock(&client->state.mutex);
+      load_state = client->state.load;
+      rc_mutex_unlock(&client->state.mutex);
 
-    if (load_state && load_state->progress == RC_CLIENT_LOAD_GAME_STATE_AWAIT_LOGIN)
-      rc_client_begin_fetch_game_sets(load_state);
+      if (client->callbacks.event_handler) {
+        rc_client_event_t event;
+        memset(&event, 0, sizeof(event));
+        event.type = RC_CLIENT_EVENT_OFFLINE_MODE_CHANGED;
+        client->callbacks.event_handler(&event, client);
+      }
+
+      if (load_state && load_state->progress == RC_CLIENT_LOAD_GAME_STATE_AWAIT_LOGIN)
+        rc_client_begin_fetch_game_sets(load_state);
+
+      if (login_callback_data->callback)
+        login_callback_data->callback(RC_OK, NULL, client, login_callback_data->callback_userdata);
+    }
+    else {
+      rc_mutex_lock(&client->state.mutex);
+      client->state.user = RC_CLIENT_USER_STATE_NONE;
+      load_state = client->state.load;
+      rc_mutex_unlock(&client->state.mutex);
+
+      RC_CLIENT_LOG_ERR_FORMATTED(client, "Login failed: %s", error_message);
+      if (login_callback_data->callback)
+        login_callback_data->callback(result, error_message, client, login_callback_data->callback_userdata);
+
+      if (load_state && load_state->progress == RC_CLIENT_LOAD_GAME_STATE_AWAIT_LOGIN)
+        rc_client_begin_fetch_game_sets(load_state);
+    }
   }
   else {
     client->user.username = rc_buffer_strcpy(&client->state.buffer, login_response.username);
@@ -711,8 +735,15 @@ static void rc_client_login_callback(const rc_api_server_response_t* server_resp
 
     rc_mutex_lock(&client->state.mutex);
     client->state.user = RC_CLIENT_USER_STATE_LOGGED_IN;
+    client->state.offline = 0;
     load_state = client->state.load;
     rc_mutex_unlock(&client->state.mutex);
+
+    /* cache credentials for offline mode */
+    rc_client_offline_cache_credentials(client, login_response.username,
+        login_response.api_token, login_response.display_name,
+        login_response.score, login_response.score_softcore,
+        login_response.avatar_url);
 
     RC_CLIENT_LOG_INFO_FORMATTED(client, "%s logged in successfully", login_response.display_name);
 
@@ -743,6 +774,10 @@ static rc_client_async_handle_t* rc_client_begin_login(rc_client_t* client,
       result = RC_INVALID_STATE;
     }
     client->state.user = RC_CLIENT_USER_STATE_LOGIN_REQUESTED;
+
+    /* store username early so it's available for offline fallback in the callback */
+    if (login_request->username)
+      client->user.username = rc_buffer_strcpy(&client->state.buffer, login_request->username);
 
     rc_mutex_unlock(&client->state.mutex);
   }
@@ -5647,6 +5682,14 @@ void rc_client_set_storage_callbacks(rc_client_t* client,
 
   /* pre-initialize CRC32 table while still single-threaded */
   rc_offline_crc32_init_table();
+}
+
+int rc_client_get_offline(const rc_client_t* client)
+{
+  if (!client)
+    return 0;
+
+  return client->state.offline;
 }
 
 void rc_client_set_allow_background_memory_reads(rc_client_t* client, int allowed)

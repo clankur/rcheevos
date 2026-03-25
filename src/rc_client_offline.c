@@ -1,6 +1,7 @@
 #include "rc_client_offline.h"
 
 #include <string.h>
+#include <time.h>
 
 /* ---- CRC32 (standard polynomial 0xEDB88320) ---- */
 
@@ -43,4 +44,111 @@ void rc_offline_build_filename(char* buffer, size_t buffer_size,
     snprintf(buffer, buffer_size, "%s_%s_%s", username, game_hash, suffix);
   else
     snprintf(buffer, buffer_size, "%s_%s", username, suffix);
+}
+
+/* ---- Credential Cache ---- */
+
+#define RC_CREDENTIAL_CACHE_MAGIC   0x52434352  /* "RCCR" */
+#define RC_CREDENTIAL_CACHE_VERSION 1
+
+typedef struct rc_credential_cache_t {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t reserved;
+  uint32_t score;
+  uint32_t score_softcore;
+  char username[64];
+  char token[64];
+  char display_name[64];
+  char avatar_url[256];
+  uint32_t crc32;
+} rc_credential_cache_t;  /* 460 bytes */
+
+void rc_client_offline_cache_credentials(rc_client_t* client, const char* username,
+    const char* token, const char* display_name, uint32_t score,
+    uint32_t score_softcore, const char* avatar_url) {
+  rc_credential_cache_t cache;
+  char filename[128];
+
+  if (!client->callbacks.write_storage)
+    return;
+
+  memset(&cache, 0, sizeof(cache));
+  cache.magic = RC_CREDENTIAL_CACHE_MAGIC;
+  cache.version = RC_CREDENTIAL_CACHE_VERSION;
+  cache.score = score;
+  cache.score_softcore = score_softcore;
+
+  if (username)
+    strncpy(cache.username, username, sizeof(cache.username) - 1);
+  if (token)
+    strncpy(cache.token, token, sizeof(cache.token) - 1);
+  if (display_name)
+    strncpy(cache.display_name, display_name, sizeof(cache.display_name) - 1);
+  if (avatar_url)
+    strncpy(cache.avatar_url, avatar_url, sizeof(cache.avatar_url) - 1);
+
+  cache.crc32 = rc_offline_crc32((const uint8_t*)&cache,
+      (uint32_t)(sizeof(cache) - sizeof(cache.crc32)));
+
+  rc_offline_build_filename(filename, sizeof(filename), username, NULL, "credentials.bin");
+  client->callbacks.write_storage(filename, (const uint8_t*)&cache,
+      (uint32_t)sizeof(cache), client);
+}
+
+int rc_client_offline_load_credentials(rc_client_t* client, const char* username) {
+  rc_credential_cache_t cache;
+  char filename[128];
+  int bytes_read;
+  uint32_t expected_crc;
+
+  if (!client->callbacks.read_storage)
+    return 0;
+
+  rc_offline_build_filename(filename, sizeof(filename), username, NULL, "credentials.bin");
+  bytes_read = client->callbacks.read_storage(filename, (uint8_t*)&cache,
+      (uint32_t)sizeof(cache), client);
+
+  if (bytes_read != (int)sizeof(cache))
+    return 0;
+
+  if (cache.magic != RC_CREDENTIAL_CACHE_MAGIC || cache.version != RC_CREDENTIAL_CACHE_VERSION)
+    return 0;
+
+  expected_crc = rc_offline_crc32((const uint8_t*)&cache,
+      (uint32_t)(sizeof(cache) - sizeof(cache.crc32)));
+  if (cache.crc32 != expected_crc) {
+    RC_CLIENT_LOG_WARN(client, "Credential cache CRC mismatch, ignoring");
+    return 0;
+  }
+
+  {
+    char* buf_username;
+    char* buf_token;
+    char* buf_display_name;
+    char* buf_avatar_url;
+
+    rc_mutex_lock(&client->state.mutex);
+
+    buf_username = rc_buffer_strcpy(&client->state.buffer, cache.username);
+    buf_token = rc_buffer_strcpy(&client->state.buffer, cache.token);
+    buf_display_name = rc_buffer_strcpy(&client->state.buffer, cache.display_name);
+    buf_avatar_url = rc_buffer_strcpy(&client->state.buffer, cache.avatar_url);
+
+    client->user.username = buf_username;
+    client->user.token = buf_token;
+    client->user.display_name = buf_display_name;
+    client->user.avatar_url = buf_avatar_url;
+    client->user.score = cache.score;
+    client->user.score_softcore = cache.score_softcore;
+    client->user.num_unread_messages = 0;
+
+    client->state.user = RC_CLIENT_USER_STATE_LOGGED_IN;
+    client->state.offline = 1;
+
+    rc_mutex_unlock(&client->state.mutex);
+  }
+
+  RC_CLIENT_LOG_INFO(client, "Loaded credentials from cache, entering offline mode");
+  return 1;
 }

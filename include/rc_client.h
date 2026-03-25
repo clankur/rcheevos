@@ -780,7 +780,8 @@ enum {
   RC_CLIENT_EVENT_SERVER_ERROR = 16, /* an API response returned a [server_error] and will not be retried */
   RC_CLIENT_EVENT_DISCONNECTED = 17, /* an unlock request could not be completed and is pending */
   RC_CLIENT_EVENT_RECONNECTED = 18, /* all pending unlocks have been completed */
-  RC_CLIENT_EVENT_SUBSET_COMPLETED = 19 /* all achievements for the subset have been earned */
+  RC_CLIENT_EVENT_SUBSET_COMPLETED = 19, /* all achievements for the subset have been earned */
+  RC_CLIENT_EVENT_OFFLINE_MODE_CHANGED = 20 /* offline mode state has changed (check rc_client_get_offline) */
 };
 
 typedef struct rc_client_server_error_t {
@@ -822,6 +823,11 @@ RC_EXPORT void RC_CCONV rc_client_set_read_memory_function(rc_client_t* client, 
  */
 RC_EXPORT void RC_CCONV rc_client_set_storage_callbacks(rc_client_t* client,
     rc_client_read_storage_func_t read_func, rc_client_write_storage_func_t write_func);
+
+/**
+ * Returns non-zero if the client is currently in offline mode.
+ */
+RC_EXPORT int RC_CCONV rc_client_get_offline(const rc_client_t* client);
 
 /**
  * Specifies whether rc_client is allowed to read memory outside of rc_client_do_frame/rc_client_idle.

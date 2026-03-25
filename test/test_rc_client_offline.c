@@ -125,6 +125,94 @@ static void test_crc32_deterministic(void) {
   ASSERT_NUM_EQUALS(crc1, crc2);
 }
 
+/* ---- Credential cache tests ---- */
+
+static void test_credential_cache_roundtrip(void) {
+  rc_client_t* client = create_test_client();
+  mock_storage_reset();
+
+  rc_client_offline_cache_credentials(client, "TestUser", "abc123token",
+      "TestDisplay", 1000, 500, "http://avatar.png");
+
+  ASSERT_TRUE(mock_storage_find("TestUser_credentials.bin") != NULL);
+
+  memset(&client->user, 0, sizeof(client->user));
+
+  ASSERT_NUM_EQUALS(rc_client_offline_load_credentials(client, "TestUser"), 1);
+  ASSERT_STR_EQUALS(client->user.username, "TestUser");
+  ASSERT_STR_EQUALS(client->user.token, "abc123token");
+  ASSERT_STR_EQUALS(client->user.display_name, "TestDisplay");
+  ASSERT_NUM_EQUALS(client->user.score, 1000);
+  ASSERT_NUM_EQUALS(client->user.score_softcore, 500);
+  ASSERT_NUM_EQUALS(client->state.offline, 1);
+  ASSERT_NUM_EQUALS(client->state.user, RC_CLIENT_USER_STATE_LOGGED_IN);
+
+  rc_client_destroy(client);
+}
+
+static void test_credential_cache_missing_file(void) {
+  rc_client_t* client = create_test_client();
+  mock_storage_reset();
+
+  ASSERT_NUM_EQUALS(rc_client_offline_load_credentials(client, "NonExistentUser"), 0);
+
+  rc_client_destroy(client);
+}
+
+static void test_credential_cache_corrupted(void) {
+  rc_client_t* client = create_test_client();
+  mock_storage_reset();
+
+  rc_client_offline_cache_credentials(client, "TestUser", "token",
+      "Display", 100, 50, "http://avatar.png");
+
+  {
+    mock_storage_file_t* file = mock_storage_find("TestUser_credentials.bin");
+    ASSERT_TRUE(file != NULL);
+    file->data[10] ^= 0xFF;
+  }
+
+  ASSERT_NUM_EQUALS(rc_client_offline_load_credentials(client, "TestUser"), 0);
+
+  rc_client_destroy(client);
+}
+
+static void test_credential_cache_no_callbacks(void) {
+  rc_client_t* client = rc_client_create(mock_read_memory, mock_server_call);
+
+  rc_client_offline_cache_credentials(client, "TestUser", "token",
+      "Display", 100, 50, "http://avatar.png");
+
+  ASSERT_NUM_EQUALS(rc_client_offline_load_credentials(client, "TestUser"), 0);
+
+  rc_client_destroy(client);
+}
+
+/* ---- Offline state tests ---- */
+
+static void test_get_offline_default(void) {
+  rc_client_t* client = create_test_client();
+  ASSERT_NUM_EQUALS(rc_client_get_offline(client), 0);
+  rc_client_destroy(client);
+}
+
+static void test_get_offline_after_credential_load(void) {
+  rc_client_t* client = create_test_client();
+  mock_storage_reset();
+
+  rc_client_offline_cache_credentials(client, "TestUser", "token",
+      "Display", 100, 50, "http://avatar.png");
+
+  rc_client_offline_load_credentials(client, "TestUser");
+  ASSERT_NUM_EQUALS(rc_client_get_offline(client), 1);
+
+  rc_client_destroy(client);
+}
+
+static void test_get_offline_null_client(void) {
+  ASSERT_NUM_EQUALS(rc_client_get_offline(NULL), 0);
+}
+
 /* ---- Test runner ---- */
 
 void test_rc_client_offline(void) {
@@ -134,6 +222,17 @@ void test_rc_client_offline(void) {
   TEST(test_crc32_empty);
   TEST(test_crc32_known_value);
   TEST(test_crc32_deterministic);
+
+  /* credential cache */
+  TEST(test_credential_cache_roundtrip);
+  TEST(test_credential_cache_missing_file);
+  TEST(test_credential_cache_corrupted);
+  TEST(test_credential_cache_no_callbacks);
+
+  /* offline state */
+  TEST(test_get_offline_default);
+  TEST(test_get_offline_after_credential_load);
+  TEST(test_get_offline_null_client);
 
   TEST_SUITE_END();
 }
