@@ -310,3 +310,149 @@ int rc_client_offline_load_unlocks(rc_client_t* client, const char* username,
 
   return (int)header.data_size;
 }
+
+/* ---- Persistent Unlock Queue ---- */
+
+void rc_client_offline_queue_append(rc_client_t* client,
+    const rc_offline_queue_entry_t* entry) {
+  rc_offline_queue_header_t header;
+  rc_offline_queue_entry_t entries[RC_OFFLINE_QUEUE_MAX_ENTRIES];
+  char filename[128];
+  uint8_t* buffer;
+  uint32_t max_read_size, total_size;
+  int bytes_read;
+  uint16_t count = 0;
+
+  if (!client->callbacks.write_storage || !client->callbacks.read_storage)
+    return;
+
+  rc_offline_build_filename(filename, sizeof(filename),
+      client->user.username, NULL, "queue.bin");
+
+  max_read_size = (uint32_t)sizeof(header) +
+      RC_OFFLINE_QUEUE_MAX_ENTRIES * (uint32_t)sizeof(rc_offline_queue_entry_t);
+  buffer = (uint8_t*)malloc(max_read_size);
+  if (buffer) {
+    bytes_read = client->callbacks.read_storage(filename, buffer, max_read_size, client);
+    if (bytes_read >= (int)sizeof(header)) {
+      memcpy(&header, buffer, sizeof(header));
+      if (header.magic == RC_OFFLINE_QUEUE_MAGIC &&
+          header.version == RC_OFFLINE_QUEUE_VERSION &&
+          header.entry_count <= RC_OFFLINE_QUEUE_MAX_ENTRIES &&
+          bytes_read >= (int)(sizeof(header) + header.entry_count * sizeof(rc_offline_queue_entry_t))) {
+        uint32_t expected_crc = rc_offline_crc32(buffer + sizeof(header),
+            header.entry_count * (uint32_t)sizeof(rc_offline_queue_entry_t));
+        if (header.crc32 == expected_crc) {
+          count = header.entry_count;
+          memcpy(entries, buffer + sizeof(header), count * sizeof(rc_offline_queue_entry_t));
+        }
+      }
+    }
+    free(buffer);
+  }
+
+  if (count >= RC_OFFLINE_QUEUE_MAX_ENTRIES) {
+    RC_CLIENT_LOG_WARN(client, "Offline queue is full, dropping achievement unlock");
+    return;
+  }
+
+  memcpy(&entries[count], entry, sizeof(rc_offline_queue_entry_t));
+  count++;
+
+  total_size = (uint32_t)sizeof(header) + count * (uint32_t)sizeof(rc_offline_queue_entry_t);
+  buffer = (uint8_t*)malloc(total_size);
+  if (!buffer)
+    return;
+
+  memset(&header, 0, sizeof(header));
+  header.magic = RC_OFFLINE_QUEUE_MAGIC;
+  header.version = RC_OFFLINE_QUEUE_VERSION;
+  header.entry_count = count;
+  header.crc32 = rc_offline_crc32((const uint8_t*)entries,
+      count * (uint32_t)sizeof(rc_offline_queue_entry_t));
+
+  memcpy(buffer, &header, sizeof(header));
+  memcpy(buffer + sizeof(header), entries, count * sizeof(rc_offline_queue_entry_t));
+
+  client->callbacks.write_storage(filename, buffer, total_size, client);
+  free(buffer);
+
+  RC_CLIENT_LOG_INFO_FORMATTED(client, "Queued offline unlock for achievement %u", entry->achievement_id);
+}
+
+int rc_client_offline_queue_load(rc_client_t* client,
+    rc_offline_queue_entry_t* entries, uint32_t max_entries) {
+  rc_offline_queue_header_t header;
+  char filename[128];
+  uint8_t* buffer;
+  int bytes_read;
+  uint32_t total_size, expected_crc;
+
+  if (!client->callbacks.read_storage)
+    return 0;
+
+  rc_offline_build_filename(filename, sizeof(filename),
+      client->user.username, NULL, "queue.bin");
+
+  bytes_read = client->callbacks.read_storage(filename, (uint8_t*)&header,
+      (uint32_t)sizeof(header), client);
+  if (bytes_read != (int)sizeof(header))
+    return 0;
+
+  if (header.magic != RC_OFFLINE_QUEUE_MAGIC || header.version != RC_OFFLINE_QUEUE_VERSION)
+    return 0;
+
+  if (header.entry_count == 0)
+    return 0;
+
+  if (header.entry_count > RC_OFFLINE_QUEUE_MAX_ENTRIES)
+    header.entry_count = RC_OFFLINE_QUEUE_MAX_ENTRIES;
+
+  if (header.entry_count > max_entries)
+    header.entry_count = (uint16_t)max_entries;
+
+  total_size = (uint32_t)sizeof(header) + header.entry_count * (uint32_t)sizeof(rc_offline_queue_entry_t);
+  buffer = (uint8_t*)malloc(total_size);
+  if (!buffer)
+    return 0;
+
+  bytes_read = client->callbacks.read_storage(filename, buffer, total_size, client);
+  if (bytes_read != (int)total_size) {
+    free(buffer);
+    return 0;
+  }
+
+  expected_crc = rc_offline_crc32(buffer + sizeof(header),
+      header.entry_count * (uint32_t)sizeof(rc_offline_queue_entry_t));
+  if (header.crc32 != expected_crc) {
+    RC_CLIENT_LOG_WARN(client, "Queue file CRC mismatch, ignoring");
+    free(buffer);
+    return 0;
+  }
+
+  memcpy(entries, buffer + sizeof(header),
+      header.entry_count * sizeof(rc_offline_queue_entry_t));
+  free(buffer);
+
+  return (int)header.entry_count;
+}
+
+void rc_client_offline_queue_clear(rc_client_t* client) {
+  rc_offline_queue_header_t header;
+  char filename[128];
+
+  if (!client->callbacks.write_storage)
+    return;
+
+  rc_offline_build_filename(filename, sizeof(filename),
+      client->user.username, NULL, "queue.bin");
+
+  memset(&header, 0, sizeof(header));
+  header.magic = RC_OFFLINE_QUEUE_MAGIC;
+  header.version = RC_OFFLINE_QUEUE_VERSION;
+  header.entry_count = 0;
+  header.crc32 = 0;
+
+  client->callbacks.write_storage(filename, (const uint8_t*)&header,
+      (uint32_t)sizeof(header), client);
+}

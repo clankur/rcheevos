@@ -19,6 +19,40 @@ typedef struct rc_offline_cache_header_t {
   uint32_t crc32;
 } rc_offline_cache_header_t;  /* 24 bytes */
 
+/* ---- Queue file format constants ---- */
+#define RC_OFFLINE_QUEUE_MAGIC       0x52435051  /* "RCPQ" */
+#define RC_OFFLINE_QUEUE_VERSION     1
+#define RC_OFFLINE_QUEUE_MAX_ENTRIES 256
+
+/* ---- Queue entry ---- */
+typedef struct rc_offline_queue_entry_t {
+  uint32_t achievement_id;
+  uint32_t unlock_unix_time;
+  uint32_t retry_count;
+  uint8_t  hardcore;
+  uint8_t  entry_type;     /* 0 = achievement, 1 = leaderboard (reserved) */
+  uint8_t  reserved1[2];
+  char     game_hash[33];  /* null-terminated MD5 hex */
+  uint8_t  reserved2[7];
+} rc_offline_queue_entry_t;  /* 56 bytes */
+
+/* ---- Queue file header ---- */
+typedef struct rc_offline_queue_header_t {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t entry_count;
+  uint32_t crc32;
+  uint32_t reserved;
+} rc_offline_queue_header_t;  /* 16 bytes */
+
+/* ---- Persistent unlock queue ---- */
+void rc_client_offline_queue_append(rc_client_t* client,
+    const rc_offline_queue_entry_t* entry);
+void rc_client_offline_queue_save_pending(rc_client_t* client);
+int rc_client_offline_queue_load(rc_client_t* client,
+    rc_offline_queue_entry_t* entries, uint32_t max_entries);
+void rc_client_offline_queue_clear(rc_client_t* client);
+
 /* ---- Unlock status cache ---- */
 #define RC_OFFLINE_UNLOCK_ENTRY_SIZE 16
 struct rc_api_start_session_response_t;
