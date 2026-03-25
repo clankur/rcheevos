@@ -41,6 +41,7 @@ endif
 # source files
 OBJ=$(RC_SRC)/rc_compat.o \
     $(RC_SRC)/rc_client.o \
+    $(RC_SRC)/rc_client_offline.o \
     $(RC_SRC)/rc_util.o \
     $(RC_SRC)/rc_version.o \
     $(RC_CHEEVOS_SRC)/alloc.o \

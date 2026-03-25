@@ -1,0 +1,150 @@
+#include "rc_client.h"
+#include "../src/rc_client_internal.h"
+#include "../src/rc_client_offline.h"
+
+#include "test_framework.h"
+
+#include <string.h>
+#include <stdlib.h>
+
+TEST_FRAMEWORK_DECLARATIONS()
+
+/* ---- Mock storage callbacks ---- */
+
+#define MOCK_STORAGE_MAX_FILES 16
+#define MOCK_STORAGE_MAX_SIZE (512 * 1024)
+
+typedef struct {
+  char filename[128];
+  uint8_t data[MOCK_STORAGE_MAX_SIZE];
+  uint32_t size;
+} mock_storage_file_t;
+
+static mock_storage_file_t g_mock_files[MOCK_STORAGE_MAX_FILES];
+static int g_mock_file_count = 0;
+
+static void mock_storage_reset(void) {
+  g_mock_file_count = 0;
+  memset(g_mock_files, 0, sizeof(g_mock_files));
+}
+
+static mock_storage_file_t* mock_storage_find(const char* filename) {
+  int i;
+  for (i = 0; i < g_mock_file_count; i++) {
+    if (strcmp(g_mock_files[i].filename, filename) == 0)
+      return &g_mock_files[i];
+  }
+  return NULL;
+}
+
+static int RC_CCONV mock_write_storage(const char* filename, const uint8_t* data,
+    uint32_t data_size, rc_client_t* client) {
+  mock_storage_file_t* file = mock_storage_find(filename);
+  (void)client;
+
+  if (!file) {
+    if (g_mock_file_count >= MOCK_STORAGE_MAX_FILES)
+      return -1;
+    file = &g_mock_files[g_mock_file_count++];
+    strncpy(file->filename, filename, sizeof(file->filename) - 1);
+  }
+
+  if (data_size > MOCK_STORAGE_MAX_SIZE)
+    return -1;
+
+  memcpy(file->data, data, data_size);
+  file->size = data_size;
+  return (int)data_size;
+}
+
+static int RC_CCONV mock_read_storage(const char* filename, uint8_t* buffer,
+    uint32_t buffer_size, rc_client_t* client) {
+  mock_storage_file_t* file = mock_storage_find(filename);
+  uint32_t to_read;
+  (void)client;
+
+  if (!file)
+    return 0; /* file not found */
+
+  to_read = file->size;
+  if (to_read > buffer_size)
+    to_read = buffer_size;
+
+  memcpy(buffer, file->data, to_read);
+  return (int)to_read;
+}
+
+/* ---- Mock time callback ---- */
+
+static rc_clock_t g_mock_time = 1000000;
+
+static rc_clock_t RC_CCONV mock_get_time(const rc_client_t* client) {
+  (void)client;
+  return g_mock_time;
+}
+
+/* ---- Dummy callbacks for rc_client_create ---- */
+
+static uint32_t RC_CCONV mock_read_memory(uint32_t address, uint8_t* buffer,
+    uint32_t num_bytes, rc_client_t* client) {
+  (void)address; (void)buffer; (void)num_bytes; (void)client;
+  return 0;
+}
+
+static void RC_CCONV mock_server_call(const rc_api_request_t* request,
+    rc_client_server_callback_t callback, void* callback_data, rc_client_t* client) {
+  (void)request; (void)callback; (void)callback_data; (void)client;
+}
+
+/* ---- Helper to create a minimal client ---- */
+
+static rc_client_t* create_test_client(void) {
+  rc_client_t* client = rc_client_create(mock_read_memory, mock_server_call);
+  rc_client_set_storage_callbacks(client, mock_read_storage, mock_write_storage);
+  rc_client_set_get_time_millisecs_function(client, mock_get_time);
+  return client;
+}
+
+/* ---- CRC32 tests ---- */
+
+static void test_crc32_empty(void) {
+  uint32_t crc = rc_offline_crc32(NULL, 0);
+  ASSERT_NUM_EQUALS(crc, 0);
+}
+
+static void test_crc32_known_value(void) {
+  const uint8_t data[] = "Hello, World!";
+  uint32_t crc = rc_offline_crc32(data, 13);
+  ASSERT_NUM_EQUALS(crc, 0xEC4AC3D0);
+}
+
+static void test_crc32_deterministic(void) {
+  const uint8_t data[] = {0x01, 0x02, 0x03, 0x04};
+  uint32_t crc1 = rc_offline_crc32(data, 4);
+  uint32_t crc2 = rc_offline_crc32(data, 4);
+  ASSERT_NUM_EQUALS(crc1, crc2);
+}
+
+/* ---- Test runner ---- */
+
+void test_rc_client_offline(void) {
+  TEST_SUITE_BEGIN();
+
+  /* crc32 */
+  TEST(test_crc32_empty);
+  TEST(test_crc32_known_value);
+  TEST(test_crc32_deterministic);
+
+  TEST_SUITE_END();
+}
+
+int main(int argc, char* argv[]) {
+  (void)argc;
+  (void)argv;
+
+  TEST_FRAMEWORK_INIT();
+  test_rc_client_offline();
+  TEST_FRAMEWORK_SHUTDOWN();
+
+  return TEST_FRAMEWORK_PASSED() ? 0 : 1;
+}

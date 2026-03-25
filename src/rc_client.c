@@ -1,4 +1,5 @@
 #include "rc_client_internal.h"
+#include "rc_client_offline.h"
 
 #include "rc_api_info.h"
 #include "rc_api_runtime.h"
@@ -5633,6 +5634,19 @@ void rc_client_set_read_memory_function(rc_client_t* client, rc_client_read_memo
 #endif
 
   client->callbacks.read_memory = handler;
+}
+
+void rc_client_set_storage_callbacks(rc_client_t* client,
+    rc_client_read_storage_func_t read_func, rc_client_write_storage_func_t write_func)
+{
+  if (!client)
+    return;
+
+  client->callbacks.read_storage = read_func;
+  client->callbacks.write_storage = write_func;
+
+  /* pre-initialize CRC32 table while still single-threaded */
+  rc_offline_crc32_init_table();
 }
 
 void rc_client_set_allow_background_memory_reads(rc_client_t* client, int allowed)

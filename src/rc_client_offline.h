@@ -1,0 +1,30 @@
+#ifndef RC_CLIENT_OFFLINE_H
+#define RC_CLIENT_OFFLINE_H
+
+#include "rc_client_internal.h"
+
+RC_BEGIN_C_DECLS
+
+/* ---- File format constants ---- */
+#define RC_OFFLINE_CACHE_MAGIC       0x52434346  /* "RCCF" */
+#define RC_OFFLINE_CACHE_VERSION     1
+
+/* ---- Cache file header ---- */
+typedef struct rc_offline_cache_header_t {
+  uint32_t magic;
+  uint16_t version;
+  uint16_t reserved1;
+  uint64_t timestamp;
+  uint32_t data_size;
+  uint32_t crc32;
+} rc_offline_cache_header_t;  /* 24 bytes */
+
+/* ---- Utilities ---- */
+void rc_offline_crc32_init_table(void); /* call once from single-threaded context */
+uint32_t rc_offline_crc32(const uint8_t* data, uint32_t size);
+void rc_offline_build_filename(char* buffer, size_t buffer_size,
+    const char* username, const char* game_hash, const char* suffix);
+
+RC_END_C_DECLS
+
+#endif /* RC_CLIENT_OFFLINE_H */
